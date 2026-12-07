@@ -599,7 +599,7 @@ def dither_outlier_frequencies(outlier_fo, outlier_hs, fobs, rng):
 
 #@profile
 def add_gwb_plus_outlier_cws(psrs, vals, weights, fobs, T_obs, outlier_per_bin=100, 
-                             seed=None, dither_fo=False):
+                             seed=None, dither_fo=False, draw_outlier_per_bin=None):
     """Function to create realistic datasets based on holodeck SMBHB populations by injecting loudest binaries individually and the rest as a GWB. Based on methods described in Becsy, Cornish, Kelley (2022)
     
     Parameters
@@ -623,6 +623,12 @@ def add_gwb_plus_outlier_cws(psrs, vals, weights, fobs, T_obs, outlier_per_bin=1
         If True, move each outlier from its population frequency to a uniform draw
         (linear in f) within its frequency bin. Holodeck places every binary at its
         bin center, so without the dither all outliers in a bin share one frequency.
+    draw_outlier_per_bin : int, optional
+        Rank and draw the outliers (dither, sky position, phase, polarization,
+        inclination) as a call with outlier_per_bin = draw_outlier_per_bin would, then
+        inject only the loudest outlier_per_bin per bin; the rest join the GWB. With the
+        same vals, weights and seed, the injected outliers are identical to that call's
+        loudest outlier_per_bin. Default: outlier_per_bin.
     
 
     Returns
@@ -652,6 +658,10 @@ def add_gwb_plus_outlier_cws(psrs, vals, weights, fobs, T_obs, outlier_per_bin=1
     random_incs : 1Darray
         Radomly-assigned inclinations of outliers [radians]
 
+    Notes
+    -----
+    Given one dataset using outlier_per_bin = N, to create a second dataset with the same exact M<N outliers
+    and the remaining N-M outliers joining the GWB, use draw_outlier_per_bin = N and outlier_per_bin = M.
     """
     PC = ap.constants.pc.cgs.value
     MSOL = ap.constants.M_sun.cgs.value
@@ -684,11 +694,18 @@ def add_gwb_plus_outlier_cws(psrs, vals, weights, fobs, T_obs, outlier_per_bin=1
     
     freq_idxs = np.digitize(fo,fobs)
     
+    #slots are ranked and drawn for n_draw outliers per bin; only ranks below
+    #outlier_per_bin are injected
+    n_draw = outlier_per_bin if draw_outlier_per_bin is None else draw_outlier_per_bin
+    if n_draw < outlier_per_bin:
+        raise ValueError("draw_outlier_per_bin must be at least outlier_per_bin")
+
     free_spec = np.ones(fobs.shape[0]-1)*1e-100
-    outlier_hs = np.zeros(free_spec.shape[0]*outlier_per_bin)
-    outlier_fo = np.zeros(free_spec.shape[0]*outlier_per_bin)
-    outlier_mc = np.zeros(free_spec.shape[0]*outlier_per_bin)
-    outlier_dl = np.zeros(free_spec.shape[0]*outlier_per_bin)
+    outlier_hs = np.zeros(free_spec.shape[0]*n_draw)
+    outlier_fo = np.zeros(free_spec.shape[0]*n_draw)
+    outlier_mc = np.zeros(free_spec.shape[0]*n_draw)
+    outlier_dl = np.zeros(free_spec.shape[0]*n_draw)
+    outlier_rank = np.zeros(free_spec.shape[0]*n_draw, dtype=int)   #rank within its bin
     
     weighted_h_square = weights * hs**2 * fo * T_obs #apply weights and convert to characteristic strain
     for k in range(free_spec.shape[0]):
@@ -700,17 +717,19 @@ def add_gwb_plus_outlier_cws(psrs, vals, weights, fobs, T_obs, outlier_per_bin=1
         mc_bin_sorted = mc[bool_mask][sort_idx]/MSOL #solar mass
         dl_bin_sorted = dl[bool_mask][sort_idx]/PC/1e6 #Mpc
         
-        if outlier_per_bin<weighted_h_squared_bin_sorted.shape[0]:
-            outlier_limit = outlier_per_bin
+        if n_draw<weighted_h_squared_bin_sorted.shape[0]:
+            outlier_limit = n_draw
         else:
             outlier_limit = weighted_h_squared_bin_sorted.shape[0]
         
         for j in range(outlier_limit):
-            outlier_hs[outlier_per_bin*k+j] = weighted_h_squared_bin_sorted[j]
-            outlier_fo[outlier_per_bin*k+j] = fo_bin_sorted[j]
-            outlier_mc[outlier_per_bin*k+j] = mc_bin_sorted[j]
-            outlier_dl[outlier_per_bin*k+j] = dl_bin_sorted[j]
+            outlier_hs[n_draw*k+j] = weighted_h_squared_bin_sorted[j]
+            outlier_fo[n_draw*k+j] = fo_bin_sorted[j]
+            outlier_mc[n_draw*k+j] = mc_bin_sorted[j]
+            outlier_dl[n_draw*k+j] = dl_bin_sorted[j]
+            outlier_rank[n_draw*k+j] = j
         
+        #everything below the loudest outlier_per_bin, drawn slots included, is GWB
         free_spec[k] += np.sum(weighted_h_squared_bin_sorted[outlier_per_bin:])
     
     FreeSpec = np.array([f_centers,np.sqrt(free_spec)]).T
@@ -728,6 +747,7 @@ def add_gwb_plus_outlier_cws(psrs, vals, weights, fobs, T_obs, outlier_per_bin=1
     #    #pulsar.fit()
         
     #filter out empty entries in outliers
+    outlier_rank = outlier_rank[np.where(outlier_hs>0)]
     outlier_hs = outlier_hs[np.where(outlier_hs>0)]
     outlier_fo = outlier_fo[np.where(outlier_fo>0)]
     outlier_mc = outlier_mc[np.where(outlier_mc>0)]
@@ -749,6 +769,15 @@ def add_gwb_plus_outlier_cws(psrs, vals, weights, fobs, T_obs, outlier_per_bin=1
     random_psis = np.random.uniform(low=0.0, high=np.pi, size=N_CW)
     random_incs = np.arccos(np.random.uniform(low=-1.0, high=1.0, size=N_CW))
     
+    #keep the injected ranks; every slot was drawn above, so the draws match a call with
+    #outlier_per_bin = n_draw (all slots are kept by default)
+    keep = outlier_rank < outlier_per_bin
+    outlier_fo, outlier_hs, outlier_mc, outlier_dl = (outlier_fo[keep], outlier_hs[keep],
+                                                      outlier_mc[keep], outlier_dl[keep])
+    random_gwthetas, random_gwphis, random_phases, random_psis, random_incs = (
+        random_gwthetas[keep], random_gwphis[keep], random_phases[keep], random_psis[keep],
+        random_incs[keep])
+
     for pulsar in psrs:
         add_catalog_of_cws(pulsar,
                            gwtheta_list=random_gwthetas, gwphi_list=random_gwphis, 
