@@ -561,8 +561,45 @@ def loop_over_CWs(phat, toas, gwtheta_list, gwphi_list, mc_list, dist_list, fgw_
     return res
 
 
+def dither_outlier_frequencies(outlier_fo, outlier_hs, fobs, rng):
+    """Move each outlier to a uniform random frequency within its frequency bin.
+
+    Chirp mass and luminosity distance are kept, so h_s scales as f^(2/3) and
+    h_c^2 = h_s^2 * f * T_obs as f^(7/3).
+
+    Parameters
+    ----------
+    outlier_fo : 1Darray
+        Observed GW frequency of each outlier [Hz]
+    outlier_hs : 1Darray
+        Observed hc^2 of each outlier
+    fobs : 1Darray
+        Frequency bin edges [Hz]
+    rng : numpy.random.Generator
+        Generator for the new frequencies
+
+    Returns
+    -------
+    new_fo : 1Darray
+        Dithered frequency of each outlier [Hz]
+    new_hs : 1Darray
+        hc^2 of each outlier at its dithered frequency
+    """
+    # each outlier's bin, by the rule add_gwb_plus_outlier_cws bins the population with
+    bin_idx = np.digitize(outlier_fo, fobs) - 1
+    if np.any((bin_idx < 0) | (bin_idx >= fobs.size - 1)):
+        raise ValueError("some outlier frequencies lie outside the frequency bin edges")
+    # uniform in linear f between the bin's edges
+    low, high = fobs[bin_idx], fobs[bin_idx + 1]
+    new_fo = low + rng.random(outlier_fo.size) * (high - low)
+    # hc^2 at fixed chirp mass and distance
+    new_hs = outlier_hs * (new_fo / outlier_fo)**(7 / 3)
+    return new_fo, new_hs
+
+
 #@profile
-def add_gwb_plus_outlier_cws(psrs, vals, weights, fobs, T_obs, outlier_per_bin=100, seed=None):
+def add_gwb_plus_outlier_cws(psrs, vals, weights, fobs, T_obs, outlier_per_bin=100, 
+                             seed=None, dither_fo=False):
     """Function to create realistic datasets based on holodeck SMBHB populations by injecting loudest binaries individually and the rest as a GWB. Based on methods described in Becsy, Cornish, Kelley (2022)
     
     Parameters
@@ -581,7 +618,12 @@ def add_gwb_plus_outlier_cws(psrs, vals, weights, fobs, T_obs, outlier_per_bin=1
     outlier_per_bin : int
         Number of loudest MBHBs to treat individually per bin
     seed : int
-        Random seed
+            Random seed
+    dither_fo : bool
+        If True, move each outlier from its population frequency to a uniform draw
+        (linear in f) within its frequency bin. Holodeck places every binary at its
+        bin center, so without the dither all outliers in a bin share one frequency.
+    
 
     Returns
     -------
@@ -590,10 +632,10 @@ def add_gwb_plus_outlier_cws(psrs, vals, weights, fobs, T_obs, outlier_per_bin=1
     free_spec : 1Darray
         GWB spectrum excluding outliers, hc in each frequency bin
     outlier_fo : 1Darray
-        Observed frequency of each outlier [Hz]
+        Observed frequency of each outlier [Hz], dithered if dither_fo
         length N_outliers * F
     outlier_hs : 1Darray
-        Observed hc^2 = h_s^2 * f/df of each outlier
+        Observed hc^2 = h_s^2 * f/df of each outlier, at outlier_fo
         length N_outlier * F
     outlier_mc : 1Darray
         Observed chirp masses of outlier SMBHBs [solar masses]
@@ -690,6 +732,14 @@ def add_gwb_plus_outlier_cws(psrs, vals, weights, fobs, T_obs, outlier_per_bin=1
     outlier_fo = outlier_fo[np.where(outlier_fo>0)]
     outlier_mc = outlier_mc[np.where(outlier_mc>0)]
     outlier_dl = outlier_dl[np.where(outlier_dl>0)]
+
+
+    #optionally spread the outliers across their bins; a separate generator keeps the
+    #global-RNG draws below identical with and without the dither
+    if dither_fo:
+        rng = np.random.default_rng(seed)
+        outlier_fo, outlier_hs = dither_outlier_frequencies(outlier_fo, outlier_hs, fobs, rng)
+
         
     N_CW = outlier_hs.shape[0]
     
