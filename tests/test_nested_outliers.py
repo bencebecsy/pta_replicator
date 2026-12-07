@@ -89,7 +89,7 @@ def test_nested_outliers_are_the_larger_calls_loudest(ideal_pulsar, dither_fo, n
     # both calls drew the same number of values from the global RNG
     assert next_nested == next_full
 
-Yeah
+
 def test_nested_gwb_takes_the_dropped_ranks(ideal_pulsar):
     """The nested call's GWB is the larger call's plus the h_c^2 of the ranks it did not inject."""
     _, _, edges = toy_population()
