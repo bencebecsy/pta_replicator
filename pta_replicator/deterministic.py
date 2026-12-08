@@ -600,23 +600,24 @@ def dither_outlier_frequencies(outlier_fo, outlier_hs, fobs, rng):
 #@profile
 def add_gwb_plus_outlier_cws(psrs, vals, weights, fobs, T_obs, outlier_per_bin=100, 
                              seed=None, dither_fo=False, draw_outlier_per_bin=None):
-    """Function to create realistic datasets based on holodeck SMBHB populations by injecting loudest binaries individually and the rest as a GWB. Based on methods described in Becsy, Cornish, Kelley (2022)
+    """Function to create realistic datasets based on holodeck SMBHB populations by injecting loudest binaries individually and the rest as a GWB.
+    Based on methods described in Becsy, Cornish, Kelley (2022)
     
     Parameters
     ----------
     psrs : array of Pulsar objects
         pulsars
     vals : array of 4 1Darrays
-        [Mtots, Mrats, redZs, Fobs] for each BBH bin
+        [Mtots, Mrats, redZs, Fobs] for each BBH cell
         Mtots and Mrats use rest frame values
     weights : 1Darray
-        number of binaries in each bin
+        number of binaries in each cell; must be whole numbers
     fobs : 1Darray
         Frequency bin edges [Hz]
     T_obs : float
         PTA observing duration in cgs units (s)
     outlier_per_bin : int
-        Number of loudest MBHBs to treat individually per bin
+        Number of loudest MBHBs to treat individually per frequency bin
     seed : int
             Random seed
     dither_fo : bool
@@ -662,6 +663,8 @@ def add_gwb_plus_outlier_cws(psrs, vals, weights, fobs, T_obs, outlier_per_bin=1
     -----
     Given one dataset using outlier_per_bin = N, to create a second dataset with the same exact M<N outliers
     and the remaining N-M outliers joining the GWB, use draw_outlier_per_bin = N and outlier_per_bin = M.
+
+    Bins refer to frequency bins and cells refer to vals/weights cells (from holodeck).
     """
     PC = ap.constants.pc.cgs.value
     MSOL = ap.constants.M_sun.cgs.value
@@ -706,31 +709,33 @@ def add_gwb_plus_outlier_cws(psrs, vals, weights, fobs, T_obs, outlier_per_bin=1
     outlier_mc = np.zeros(free_spec.shape[0]*n_draw)
     outlier_dl = np.zeros(free_spec.shape[0]*n_draw)
     outlier_rank = np.zeros(free_spec.shape[0]*n_draw, dtype=int)   #rank within its bin
-    
-    weighted_h_square = weights * hs**2 * fo * T_obs #apply weights and convert to characteristic strain
+
+    hc2 = hs**2 * fo * T_obs  # one binary's h_c^2; each cell holds `weights` identical binaries
+    nbin_all = np.rint(weights).astype(np.int64)        # binaries per cell
+    if not np.array_equal(nbin_all, weights):           # make sure weights are integers
+        raise ValueError("weights must be whole numbers of binaries per cell")
+
     for k in range(free_spec.shape[0]):
-        bool_mask = (freq_idxs-1)==k
-        weighted_h_square_bin = weighted_h_square[bool_mask]
-        sort_idx = np.argsort(weighted_h_square_bin)[::-1]
-        weighted_h_squared_bin_sorted = weighted_h_square_bin[sort_idx]
-        fo_bin_sorted = fo[bool_mask][sort_idx] #Hz
-        mc_bin_sorted = mc[bool_mask][sort_idx]/MSOL #solar mass
-        dl_bin_sorted = dl[bool_mask][sort_idx]/PC/1e6 #Mpc
+        bool_mask = (freq_idxs-1)==k                        # this frequency bin's cells
+        hc2_fbin = hc2[bool_mask]                           # h_c^2 of each binary in each cell of this frequency bin
+        order = np.argsort(hc2_fbin)[::-1]       # sort by loudest single binaries' h_c^2
+        nbin = nbin_all[bool_mask][order]                 # number of binaries per cell, in ranked order
+        first_rank = np.cumsum(nbin) - nbin               # rank of each cell's first binary
+        nbin_to_draw = np.clip(n_draw - first_rank, 0, nbin)    # number of binaries per cell that get a random draw slot
+        nbin_to_inj  = np.clip(outlier_per_bin - first_rank, 0, nbin) # number of binaries per cell that get injected as outliers
+        slots = np.repeat(order, nbin_to_draw)               # cell index of each drawn binary, loudest first, slot j has rank j
+
+        # assign the properties of nrank drawn binaries their positions in the outlier arrays (spanning all frequencies)
+        start = n_draw*k
+        stop = start + slots.size
+        outlier_hs[start:stop] = hc2_fbin[slots]
+        outlier_fo[start:stop] = fo[bool_mask][slots] #Hz
+        outlier_mc[start:stop] = mc[bool_mask][slots]/MSOL #solar mass
+        outlier_dl[start:stop] = dl[bool_mask][slots]/PC/1e6 #Mpc
+        outlier_rank[start:stop] = np.arange(slots.size)
         
-        if n_draw<weighted_h_squared_bin_sorted.shape[0]:
-            outlier_limit = n_draw
-        else:
-            outlier_limit = weighted_h_squared_bin_sorted.shape[0]
-        
-        for j in range(outlier_limit):
-            outlier_hs[n_draw*k+j] = weighted_h_squared_bin_sorted[j]
-            outlier_fo[n_draw*k+j] = fo_bin_sorted[j]
-            outlier_mc[n_draw*k+j] = mc_bin_sorted[j]
-            outlier_dl[n_draw*k+j] = dl_bin_sorted[j]
-            outlier_rank[n_draw*k+j] = j
-        
-        #everything below the loudest outlier_per_bin, drawn slots included, is GWB
-        free_spec[k] += np.sum(weighted_h_squared_bin_sorted[outlier_per_bin:])
+        #every binary not injected, drawn slots included, is GWB
+        free_spec[k] += np.sum((nbin-nbin_to_inj)*hc2_fbin[order])
     
     FreeSpec = np.array([f_centers,np.sqrt(free_spec)]).T
     
